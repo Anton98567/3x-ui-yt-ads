@@ -106,23 +106,32 @@ def api(path, payload=None):
         return {"_raw": body.strip()}
 
 def fmt_rules(text):
-    """Collect our allow rules: s.youtube.com + googlevideo video nodes (ignore.list)."""
-    toks = set()
-    for line in text.splitlines():
-        s = line.strip().replace(" from", "")
-        s = re.sub(r"^r[r0-9]*---sn-", "", s)
-        s = re.sub(r"^sn-", "", s)
-        s = s.split(".googlevideo.com")[0].strip()
-        if re.fullmatch(r"[a-z0-9-]{4,}", s):
-            toks.add(s)
-    toks = sorted(toks)
-    regex = "@@/(" + "|".join(re.escape(t) for t in toks) + r").*\.googlevideo\.com/$important"
-    return ["@@||s.youtube.com^$important", regex], len(toks)
+    """Build video-safe allow rules.
+
+    IMPORTANT (lesson learned 2026-12-24): googlevideo.com hostnames rotate
+    between ads and video constantly. Blocking them by hostname breaks playback
+    even with ignore.list allow tokens (37 tokens vs thousands of live hosts).
+    Safe mode = allow the whole googlevideo.com family; the blocklist then only
+    kills doubleclick/googlesyndication/adservice-style ad hosts.
+    """
+    rules = [
+        "@@||s.youtube.com^$important",
+        "@@||googlevideo.com^$important",
+        "@@||googleusercontent.com^$important",
+        "@@||ytimg.com^$important",
+        "@@||ggpht.com^$important",
+    ]
+    return rules, 0
 
 def ours(rule):
-    # note: AGH stores regex rules with escaped dots (\.googlevideo\.com/), match loosely
-    return rule == "@@||s.youtube.com^$important" or (
-        rule.startswith("@@/(") and "googlevideo" in rule and rule.endswith("/$important"))
+    # our allow rules (safe-mode family allowlist + s.youtube.com) all look like @@||domain^$important
+    return rule in (
+        "@@||s.youtube.com^$important",
+        "@@||googlevideo.com^$important",
+        "@@||googleusercontent.com^$important",
+        "@@||ytimg.com^$important",
+        "@@||ggpht.com^$important",
+    ) or (rule.startswith("@@/(") and "googlevideo" in rule and rule.endswith("/$important"))
 
 st = api("/control/filtering/status")
 filters = st.get("filters") or []
@@ -155,9 +164,9 @@ else:
     r = api("/control/filtering/add_url", {"url": list_url, "name": name, "whitelist": False})
     print(f"  blocklist '{name}' added: {r}")
 
-raw = urllib.request.urlopen(ignore_url, timeout=30).read().decode()
+raw = urllib.request.urlopen(ignore_url, timeout=30).read().decode()  # noqa: keep upstream reachable check
 new_rules, ntok = fmt_rules(raw)
-print(f"  ignore.list video nodes: {ntok}")
+print(f"  safe-mode allow rules prepared: {len(new_rules)} (googlevideo/youtube families)")
 
 added = [r for r in new_rules if r not in user_rules]
 merged = user_rules + added
@@ -180,6 +189,8 @@ esac
 
 # --- DNS verification ---------------------------------------------------------
 if [[ "$CMD" == "apply" ]]; then
+  # flush AGH cache first: stale 0.0.0.0 answers would cause false FAILs
+  curl_api -X POST "$AGH_URL/control/cache_clear" -o /dev/null || warn "cache_clear failed (non-fatal)"
   say "verifying DNS (against 127.0.0.1:53)..."
   python3 - <<'PYEOF'
 import socket, struct
@@ -220,8 +231,8 @@ def resolve(name, server="127.0.0.1"):
             ips.append(".".join(str(b) for b in rdata))
     return ips
 
-BLOCK = ["manifest.googlevideo.com", "googleads.g.doubleclick.net", "pagead2.googlesyndication.com"]
-PASS = ["s.youtube.com", "www.youtube.com"]
+BLOCK = ["googleads.g.doubleclick.net", "pagead2.googlesyndication.com", "ad.doubleclick.net"]
+PASS = ["s.youtube.com", "www.youtube.com", "manifest.googlevideo.com"]
 ok = True
 for n in BLOCK:
     ips = resolve(n)
@@ -237,8 +248,10 @@ print("   verification:", "PASSED" if ok else "FAILED")
 raise SystemExit(0 if ok else 1)
 PYEOF
   say "done. YouTube ad hostnames are now blocked for every client using this DNS/DoH."
-  warn "reminder: ads stitched into the video stream (SSAI) are not DNS-blockable;"
-  warn "pair this with uBlock Origin + SponsorBlock on devices for full effect."
+  warn "reminder: ads served from googlevideo.com (including SSAI) are NOT blocked in safe mode;"
+  warn "blocking googlevideo hostnames breaks playback (they rotate between ads and video)."
+  warn "for full effect pair with uBlock Origin + SponsorBlock on devices."
 elif [[ "$CMD" == "remove" ]]; then
+  curl_api -X POST "$AGH_URL/control/cache_clear" -o /dev/null || true
   say "removed. allow rules and blocklist dropped (other filters untouched)."
 fi

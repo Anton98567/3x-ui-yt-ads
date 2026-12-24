@@ -29,12 +29,20 @@ The script prompts for the AdGuard Home password if `AGH_PASS` is not set
 
 1. **Backup** — copies `AdGuardHome.yaml` to `AdGuardHome.yaml.bak-ytads-<timestamp>` before touching anything.
 2. **Blocklist** — subscribes `youtubelist.txt` (updated daily upstream; AdGuard Home refreshes it every 24h).
-3. **Allowlist** (protects playback):
-   - `@@||s.youtube.com^$important` — blocking `s.youtube.com` breaks playback;
-   - a regex allow rule built from the 37 googlevideo **video-node** tokens in the project's
-     `ignore.list` — these nodes must never be blocked.
+3. **Allowlist — SAFE MODE (video first)**:
+   - `@@||s.youtube.com^$important`;
+   - `@@||googlevideo.com^`, `@@||googleusercontent.com^`, `@@||ytimg.com^`, `@@||ggpht.com^`
+     — the whole video-serving families are allowed.
+
+   ⚠️ **Why the whole `googlevideo.com` family is allowed:** googlevideo hostnames rotate
+   between ad and video duty constantly. Blocking them by hostname breaks playback —
+   proven on production 2026-12-24 (videos stopped loading until the list was removed).
+   An `ignore.list`-based allow token set does NOT help: 37 curated tokens vs thousands
+   of live rotating hosts. Consequence: ads served *from* googlevideo (incl. SSAI) are
+   not DNS-blocked; the list still kills doubleclick/googlesyndication/adservice ad hosts.
 4. **Verification** — DNS checks against `127.0.0.1:53`:
-   ad hostnames → `0.0.0.0`, `s.youtube.com` / `www.youtube.com` → real IPs.
+   ad hosts (`doubleclick`/`googlesyndication`) → `0.0.0.0`; `s.youtube.com`,
+   `www.youtube.com`, `manifest.googlevideo.com` → real IPs.
 
 ## Commands
 
@@ -54,8 +62,9 @@ The script prompts for the AdGuard Home password if `AGH_PASS` is not set
 
 ## What it does NOT do (honest limits)
 
-- **Server-side ad insertion (SSAI)** — ads stitched into the video stream itself — **cannot be
-  blocked by any DNS method**, here or anywhere. Those ads will still appear in some videos.
+- **Ads served from `googlevideo.com` — including server-side ad insertion (SSAI)** — are
+  **not blocked in safe mode**. Blocking googlevideo hostnames reliably breaks video
+  playback (they rotate), so this is a deliberate trade-off: playback works, some ads remain.
 - Devices that bypass your DNS (hard-coded DNS, DoH to a third party) are not covered.
 - New ad hostnames reach the upstream list with a day or two of delay.
 
